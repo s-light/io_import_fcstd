@@ -95,6 +95,76 @@ class ImportFcstd(object):
             mode=mode, data=data, pre_line=pre_line, report=self.report,
         )
 
+    def apply_auto_smooth(self, obj, use_auto_smooth, angle_radians, pre_line=""):
+        """Apply auto-smooth in a version-compatible way.
+
+        Blender 4.1+ removed mesh.use_auto_smooth and mesh.auto_smooth_angle.
+        Instead, it uses a "Smooth by Angle" modifier (geometry nodes based).
+        This function handles both old and new Blender versions.
+        """
+        if not use_auto_smooth:
+            return
+
+        # Check Blender version: (major, minor, patch)
+        # The breaking change was in Blender 4.1
+        blender_version = bpy.app.version
+
+        if blender_version >= (4, 1, 0):
+            # Blender 4.1+ - use modifier approach
+            mod_name = "Smooth by Angle"
+
+            # Check if modifier already exists
+            if mod_name in obj.modifiers:
+                obj.modifiers[mod_name]["Input_1"] = angle_radians
+                print(
+                    pre_line +
+                    f"Updated existing Smooth by Angle modifier: {math.degrees(angle_radians):.1f}°"
+                )
+            else:
+                # Add new modifier using the operator
+                # We need to make the object active to use the operator
+                try:
+                    # Store current selection
+                    original_active = bpy.context.view_layer.objects.active
+                    original_selected = bpy.context.selected_objects.copy()
+
+                    # Make our object active
+                    bpy.ops.object.select_all(action='DESELECT')
+                    obj.select_set(True)
+                    bpy.context.view_layer.objects.active = obj
+
+                    # Add the modifier
+                    bpy.ops.object.modifier_add_node_group(
+                        asset_library_type='ESSENTIALS',
+                        asset_library_identifier="",
+                        relative_asset_identifier="geometry_nodes/smooth_by_angle.blend/NodeTree/Smooth by Angle"
+                    )
+
+                    # Set the angle parameter
+                    if len(obj.modifiers) > 0:
+                        obj.modifiers[-1]["Input_1"] = angle_radians
+                        print(
+                            pre_line +
+                            f"Added Smooth by Angle modifier: {math.degrees(angle_radians):.1f}°"
+                        )
+
+                    # Restore original selection
+                    bpy.ops.object.select_all(action='DESELECT')
+                    for selected_obj in original_selected:
+                        selected_obj.select_set(True)
+                    bpy.context.view_layer.objects.active = original_active
+
+                except (RuntimeError, KeyError) as e:
+                    print(pre_line + f"Warning: Could not apply Smooth by Angle modifier: {e}")
+        else:
+            # Blender 4.0 and earlier - use legacy API
+            obj.data.use_auto_smooth = True
+            obj.data.auto_smooth_angle = angle_radians
+            print(
+                pre_line +
+                f"Applied auto-smooth using legacy API: {math.degrees(angle_radians):.1f}°"
+            )
+
     def format_obj(self, obj, pre_line="", post_line=""):
         """Print object with nice formating."""
         message = ""
@@ -371,6 +441,15 @@ class ImportFcstd(object):
                 "".format(bobj, collection)
             )
 
+        # Apply auto-smooth to the object now that it's in the scene
+        # This must be done after linking to a collection for Blender 4.1+ modifier approach
+        self.apply_auto_smooth(
+            bobj,
+            self.config["auto_smooth_use"],
+            self.config["auto_smooth_angle"],
+            pre_line=pre_line + "  "
+        )
+
     def update_tree_parents(self, func_data):
         """Update object tree."""
         pre_line = func_data["pre_line"]
@@ -488,14 +567,14 @@ class ImportFcstd(object):
             )
             # print(pre_line + "create_bmesh_from_func_data: ", bmesh)
             print(
-                pre_line + "set auto_smooth: ({}) '{}°'"
+                pre_line + "prepare auto_smooth: ({}) '{}°'"
                 "".format(
                     self.config["auto_smooth_use"],
                     math.degrees(self.config["auto_smooth_angle"]),
                 )
             )
-            bmesh.use_auto_smooth = self.config["auto_smooth_use"]
-            bmesh.auto_smooth_angle = self.config["auto_smooth_angle"]
+            # Note: Auto-smooth is now applied via modifier on the object (not mesh)
+            # after object creation. See apply_auto_smooth() method.
             if self.config["auto_smooth_use"]:
                 for f in bmesh.polygons:
                     f.use_smooth = True
